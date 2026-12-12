@@ -245,8 +245,12 @@ void LevelViewer::updateBatch2() {
 
     // Axe -> cut the nearest bridge (GameStateCutBridge).
     for (BossBridgeAxe& axe : b.axes) {
-        if (axe.used || !alive || !axe.touches(fl, ft, fr, mb)) continue;
-        if (!goalAllowed()) continue;  // a clear condition not met (ours): the axe stays, a buzzer and its words
+        if (axe.used || !alive) continue;
+        const bool lead = axe.touches(fl, ft, fr, mb);
+        const bool buddy = partner() && axe.touches(partner_.x() - partner_.halfWidth(), partner_.y() - partner_.height(),
+                                                   partner_.x() + partner_.halfWidth(), partner_.y());
+        if (!lead && !buddy) continue;
+        if (!goalAllowed() || !finishContact(lead, buddy)) return;  // a clear condition not met (ours): the axe stays, a buzzer and its words
         axe.used = true;
         b.seq = Batch2State::Seq::Cut;
         b.seqTicks = 0;
@@ -267,7 +271,11 @@ void LevelViewer::updateBatch2() {
         g.tick();
         if (!alive || g.hit()) continue;
         // A clear condition not met (ours): the bar is not taken (touch() would use it up), a buzzer and its words.
-        if (fl <= g.x() + 24 && g.x() - 24 <= fr && ft <= g.barY() && g.barY() - 6 <= mb && !goalAllowed()) continue;
+        const bool lead = fl <= g.x() + 24 && g.x() - 24 <= fr && ft <= g.barY() && g.barY() - 6 <= mb;
+        const bool buddy = partner() && std::fabs(partner_.x() - g.x()) <= 24 + partner_.halfWidth() &&
+                           partner_.y() - partner_.height() <= g.barY() && partner_.y() >= g.barY() - 6;
+        if (!lead && !buddy) continue;
+        if (!goalAllowed() || !finishContact(lead, buddy)) return;
         if (!g.touch(fl, ft, fr, mb)) continue;
         score_ += g.score();
         b.seq = Batch2State::Seq::PostHit;
@@ -284,7 +292,12 @@ void LevelViewer::updateBatch2() {
     }
     // Princess -> rescue.
     for (Princess& p : b.princesses) {
-        if (p.rescued || !alive || !p.touches(fl, ft, fr, mb)) continue;
+        if (p.rescued || !alive) continue;
+        const bool lead = p.touches(fl, ft, fr, mb);
+        const bool buddy = partner() && p.touches(partner_.x() - partner_.halfWidth(), partner_.y() - partner_.height(),
+                                                 partner_.x() + partner_.halfWidth(), partner_.y());
+        if (!lead && !buddy) continue;
+        if (!finishContact(lead, buddy)) return;
         p.rescued = true;
         b.seq = Batch2State::Seq::Rescue;
         b.seqTicks = 0;

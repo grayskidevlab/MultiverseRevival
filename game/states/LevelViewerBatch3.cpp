@@ -1498,6 +1498,13 @@ void LevelViewer::updateBatch3() {
                 goalAllowed();
             continue;
         }
+        if (partner()) {
+            // Probe copies: the first touch must leave the goal available for the other player.
+            auto lead = gb, buddy = gb;
+            const bool a = lead.checkHit(px, py, goalMw, ph);
+            const bool b = buddy.checkHit(partner_.x(), partner_.y(), partner_.halfWidth() * 2, partner_.height());
+            if ((a || b) && !finishContact(a, b)) return;
+        }
         if (gb.checkHit(px, py, goalMw, ph)) {
             goalAllowed();  // met: keeps Mario's state for the STAGE CLEAR rows
             playSE("Goal");
@@ -1508,6 +1515,13 @@ void LevelViewer::updateBatch3() {
         if (goalBlocked) {
             if (std::fabs(px - orb.x()) < goalMw * 0.5f + 8.0f && std::fabs((py - ph * 0.5f) - (orb.y() - 8.0f)) < ph * 0.5f + 8.0f) goalAllowed();
             continue;
+        }
+        if (partner()) {
+            // Probe copies: the first touch must leave the goal available for the other player.
+            auto lead = orb, buddy = orb;
+            const bool a = lead.checkCollect(px, py, goalMw, ph);
+            const bool b = buddy.checkCollect(partner_.x(), partner_.y(), partner_.halfWidth() * 2, partner_.height());
+            if ((a || b) && !finishContact(a, b)) return;
         }
         if (orb.checkCollect(px, py, goalMw, ph)) {
             goalAllowed();  // met: keeps Mario's state for the STAGE CLEAR rows

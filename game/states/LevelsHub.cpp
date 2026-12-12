@@ -1,3 +1,4 @@
+#include "game/lan/Platform.h"
 #include <unordered_set>
 #include <thread>
 #include "game/states/LevelsHub.h"
@@ -1064,6 +1065,7 @@ LevelsHub::Action LevelsHub::openRow(int row) {
 
 LevelsHub::Action LevelsHub::activateBar(int item) {
     switch (item) {
+        case kBarLan: return Action::LanGames;
         case kBarBack: return Action::Back;
         case kBarRandom: return pickRandom();
         case kBarReset:
@@ -3012,7 +3014,7 @@ void LevelsHub::drawFooter(SDL_Renderer* r) {
         const bool show = popup_ == Popup::None && ((zone_ == Zone::Bar && barFocus_ == kItems[k]) || (h && compact_));
         kit::tooltip(r, anim::id("lv.tipf", static_cast<uint32_t>(k) + 1), b, kBarNames[kItems[k]], true, show);
     }
-    const float left = safe_.l + (pixel_ ? 6.0f : 10.0f);
+    float left = safe_.l + (pixel_ ? 6.0f : 10.0f);
     float leftBtn = barRects_[kBarSource].w > 0 ? std::min(barRects_[kBarSource].x, barRects_[kBarRandom].x) : barRects_[kBarRandom].x;
     if (const FRect b = barRects_[kBarReady]; b.w > 0) {  // "Only show ready levels": label + on/off switch
         leftBtn = std::min(leftBtn, b.x);
@@ -3037,6 +3039,22 @@ void LevelsHub::drawFooter(SDL_Renderer* r) {
                                 : "Off: every level, each marked (Looks right / Differs from 2.1 / Not checked yet)",
                      true, show);
     }
+#if MVR_LAN
+    barRects_[kBarLan] = {};
+    if (tab_ == Tab::Online) {
+        const FRect ref = barRects_[kBarRandom];
+        const float avail = leftBtn - left - 4;
+        const bool small = avail < 60;
+        const FRect b{left, ref.y, small ? ref.h : 58.0f, ref.h};
+        barRects_[kBarLan] = b;
+        const bool hover = popup_ == Popup::None && b.contains(hoverX_, hoverY_);
+        const bool focus = zone_ == Zone::Bar && barFocus_ == kBarLan;
+        kit::button(r, anim::id("lv.lan"), b, small ? "" : "LAN games", true,
+                    {hover || focus, pressDown_ && pressBar_ == kBarLan, false, false}, Icon::Friends, kBody);
+        kit::tooltip(r, anim::id("lv.lan.tip"), b, "LAN games (F9)", true, hover || focus);
+        left += b.w + 4;
+    }
+#endif
     const float maxW = leftBtn - 6 - left;
     const int shown = static_cast<int>(shown_.size()), at = indexOfRow(focus_);
     // "12 / 384" only on a stage row (not on "New level" or an empty list: was "- / 0"; pad-parity-2).

@@ -81,6 +81,8 @@ LevelViewer::LevelViewer(SDL_Renderer* r, std::vector<std::string> dataDirs, boo
 LevelViewer::~LevelViewer() = default;
 
 bool LevelViewer::openLevel(size_t index) {
+    ++levelGeneration_;
+    firstFinisher_ = 0;
     // b55: the whole load runs on this thread; a first "Loading level" frame goes up before it (only for the real viewer: the
     // editor's hidden picture viewer and the thumbnail maker open many levels quietly). Fast loads skip it (LoadingScope).
     std::unique_ptr<LoadingScope> wait;
@@ -870,6 +872,7 @@ int LevelViewer::freeItemsInPlay() const {
 }
 
 void LevelViewer::respawn() {
+    partnerSpawned_ = false;
     dropCarry();
     kickPoseTicks_ = carryCooldown_ = 0;
     player_.setPMeter(0);
@@ -1058,7 +1061,12 @@ int LevelViewer::knockEnemiesOnBlock(int tx, int ty) {
     return n;
 }
 
-void LevelViewer::hitBlock(int tx, int ty, bool byShell) {
+void LevelViewer::creditShopCoin(bool guest) {
+    if (partnerActive_ && (guest || firstFinisher_ == 1)) ++guestCoins_;
+    else stats::bump(stats::Coins);
+}
+
+void LevelViewer::hitBlock(int tx, int ty, bool byShell, bool guest) {
     hitFlashTx_ = tx; hitFlashTy_ = ty; hitFlashTicks_ = 12;  // hitbox overlay flash (cheap, always recorded)
     const uint16_t id = level_.tileAt(tx, ty);
     if (noteKind(id) != NoteKind::None) { noteHit(tx, ty, -1); return; }  // Note / Music / Marimba block (NoteBlock.h)
@@ -1134,7 +1142,7 @@ void LevelViewer::hitBlock(int tx, int ty, bool byShell) {
         if (kind == Item::Kind::Coin) {
             ++coins_;
             ++cc_.coins;  // clear conditions
-            stats::bump(stats::Coins);
+            creditShopCoin(guest);
             score_ += 200;
             playSE("Coin");
             if (coins_ >= 100) { coins_ -= 100; ++lives_; playSE("1UP"); }
@@ -1255,8 +1263,13 @@ void LevelViewer::updateItems() {
         it.setTarget(player_.x(), starTicks_ > 0);
         it.tick(collide, stageGravity_, crates);
         if (!it.collectable()) continue;
-        const bool touch = std::fabs(it.x() - player_.x()) < 7 + player_.halfWidth() &&
-                           it.y() > player_.y() - player_.height() && it.y() - 14 < player_.y();
+        // Pickups enter the same inventory and score once, regardless of who reached them.
+        const bool partnerTouch = partner() && !it.harmful() &&
+                                  std::fabs(it.x() - partner_.x()) < 7 + partner_.halfWidth() &&
+                                  it.y() > partner_.y() - partner_.height() && it.y() - 14 < partner_.y();
+        const bool leadTouch = std::fabs(it.x() - player_.x()) < 7 + player_.halfWidth() &&
+                               it.y() > player_.y() - player_.height() && it.y() - 14 < player_.y();
+        const bool touch = leadTouch || partnerTouch;
         // Card GetItemByShell 0x80 (Demo FUN_005b7830 [C]): coins 2001 / 2023, KeyCoin 2024, key 2025, 2028 and 2037-2039 are Mario's
         // when one of his kicked Koopa / Buzzy shells (0xbba 0xbbc 0xbc9 0xbca) touches them. All sliding shells here are his.
         auto shellGets = [&]() {
@@ -1326,7 +1339,7 @@ void LevelViewer::updateItems() {
         }
         if (it.kind() == Item::Kind::Heart || it.kind() == Item::Kind::HeartContainer || it.kind() == Item::Kind::BoomerangFlower ||
             it.kind() == Item::Kind::BigCoin) {
-            collectV78Item(it);
+            collectV78Item(it, partnerTouch && !leadTouch);
             continue;
         }
         // Mystery shroom (2800) / a set costume (2801+N): game/player/Costume.h has the rule and its sources.
@@ -3228,6 +3241,8 @@ void LevelViewer::setCamera(double x, double y, bool pad) {
 }
 
 void LevelViewer::startPlaytest(float feetX, float feetY) {
+    ++levelGeneration_;
+    firstFinisher_ = 0;
     playing_ = true;
     scenery_ = false;
     goal_ = Goal::None;
@@ -4415,6 +4430,7 @@ void LevelViewer::tickScenery() {
 }
 
 void LevelViewer::tick() {
+    if (firstFinisher_ == 1) input_ = partnerInput_; // guest now leads the camera and can use pipes and doors
     // The one flush point for crate contents, at the end of the tick whatever return it takes (LevelViewer::releaseCrate).
     struct CrateFlush { LevelViewer* v; ~CrateFlush() { v->flushCrateReleases(); } } crateFlush{this};
     restoreEntranceInput();  // the CommonEntrance walk-in hands the player's keys back (LevelViewerStages.cpp)
@@ -4534,7 +4550,7 @@ void LevelViewer::tick() {
                 if (clearedReported_) { followCamera(); return; }
                 if (goalViaEvent_) { reportCleared(std::string()); followCamera(); return; }
                 const std::string next = level_.raw.value("NextStageName", std::string());
-                if (stopAtGoal_ && !isOwnStage(next)) reportCleared(next);  // a run: the caller opens the next stage (Event::Cleared)
+                if ((stopAtGoal_ || partnerActive_) && !isOwnStage(next)) reportCleared(next);  // a run: the caller opens the next stage (Event::Cleared)
                 else if (!next.empty() && goToStage(next, -1)) {}           // the next stage of this level folder
                 else reportCleared(next);  // nothing to load (free play, or the stage is missing): the caller moves on, never a restart
             }
@@ -4641,6 +4657,7 @@ void LevelViewer::tick() {
                                 ? superCrouchTicks_ + 1 : 0;
         prevJumpHeld_ = input_.jump;
         prevSpinHeld_ = input_.spin;
+        if (partnerActive_ && !firstFinisher_) tickPartner();
         updateClearConditions();  // ground contact, defeated enemies, the "not met" timers (LevelViewerClearCondition.cpp)
         if (updateCustomBlocks()) return;  // a Custom Block that kills / hurts on touch (LevelViewerBatch2.cpp)
         if (enterPipe()) return;
@@ -4657,8 +4674,13 @@ void LevelViewer::tick() {
             }
         // Touching the flagpole starts the goal sequence (when PlayerCanJumpOver == false, jumping above the top also triggers it).
         // A clear condition not met yet (ours, MM2 rule): no clear, a buzzer and its words; Mario plays on (goalAllowed).
-        if (flagX_ >= 0 && std::fabs(player_.x() - flagX_) < player_.halfWidth() + 1 &&
-            (!flagCanJumpOver_ || player_.y() > flagBaseY_ - 10 * T) && goalAllowed()) {
+        auto grabsFlag = [&](const Player& p) {
+            return flagX_ >= 0 && std::fabs(p.x() - flagX_) < p.halfWidth() + 1 &&
+                   (!flagCanJumpOver_ || p.y() > flagBaseY_ - 10 * T);
+        };
+        const bool hostGrab = grabsFlag(player_);
+        const bool guestGrab = partner() && grabsFlag(partner_);
+        if ((hostGrab || guestGrab) && goalAllowed() && finishContact(hostGrab, guestGrab)) {
             playSE("FlagDown");  // name confirmed (preload list); played on touching the pole: inferred
             goal_ = Goal::Slide;
             stats::bump(stats::StagesCleared);
@@ -4834,6 +4856,137 @@ LevelViewer::MarioPose LevelViewer::marioPose() const {
     const SpriteSheet& look = marioLook();
     const std::string a = playerAnimName(look);
     return poseFor(look, a, a);
+}
+
+void LevelViewer::setPartner(bool connected, const PlayerInput& input) {
+    if (connected && !partnerActive_) {
+        lanStartLives_ = lives_;
+        lanStartCoins_ = coins_;
+        lanStartScore_ = score_;
+    }
+    if (!connected && partnerActive_) {
+        // If the guest leaves while the host is spectating, honour the host's finish.
+        if (firstFinisher_ == 1 && goal_ == Goal::None && !clearedReported_ && playing())
+            reportCleared(level_.raw.value("NextStageName", std::string()));
+        firstFinisher_ = 0;
+        guestCoins_ = 0;
+        partnerSpawned_ = false;
+        releaseInput();
+    }
+    partnerActive_ = connected;
+    partnerInput_ = connected ? input : PlayerInput{};
+}
+
+bool LevelViewer::finishContact(bool lead, bool buddy) {
+    if (!lead && !buddy) return false;
+    if (!partnerActive_ || firstFinisher_ || (lead && buddy)) return true;
+    firstFinisher_ = lead ? 1 : 2;
+    if (lead) {
+        // Keep the shared world intact. Hand the player slot and camera to the remaining runner.
+        dropCarry();
+        player_.spawn(partner_.x(), partner_.y());
+        player_.setFacing(partner_.facing());
+        prevPX_ = player_.x();
+        prevPY_ = player_.y();
+        input_ = partnerInput_;
+        followCamera(true);
+    }
+    partnerSpawned_ = false;
+    playSE("Goal");
+    return false;
+}
+
+void LevelViewer::replayLan() {
+    if (lanFinished() != 3) return;
+    if (stage_ != 0) switchStage(0);
+    setRunStats(lanStartLives_, lanStartCoins_, lanStartScore_);
+    releaseInput();
+    partnerInput_ = {};
+    startPlaytest();
+}
+
+void LevelViewer::spawnPartner() {
+    // Copy the stage's physics profile and water callback, never the host's held objects.
+    partner_ = player_;
+    partner_.setRide(0, 0, 0);
+    partner_.setCostume(0, 0);
+    partner_.setGiant(false);
+    partner_.setBig(false);
+    partner_.setInvincible(false);
+    partner_.setFrog(false);
+    partner_.setFloat(false);
+    partner_.setPropeller(false);
+    partner_.setWeird(false);
+    partner_.setExtraJumps(0);
+    partner_.spawn(player_.x(), player_.y());
+    partnerPrevX_ = partner_.x();
+    partnerPrevY_ = partner_.y();
+    partnerShield_ = 70;
+    partnerSpawned_ = true;
+}
+
+void LevelViewer::tickPartner() {
+    if (!partnerSpawned_) spawnPartner();
+    Player& p = partner_;
+    partnerPrevX_ = p.x();
+    partnerPrevY_ = p.y();
+    const bool grounded = p.onGround();
+    const PlayerInput in = abilityInput(partnerInput_);
+    p.tick(in, [this](int tx, int ty) { return collisionFor(tx, ty, kMoverPlayer); }, stageGravity_);
+    if (grounded && !p.onGround() && p.vy() < 0) {
+        cc_.jumped = true;
+        playSE("JumpSmall");
+    }
+    // A shared camera. Regroup after a pit, a warp or falling behind the host.
+    if (p.y() > level_.heightTiles * T + 32 || p.x() < camX_ - 16 ||
+        p.y() > camY_ + screenLayout().worldH + 24 || p.y() < camY_ - 64 ||
+        p.x() > camX_ + screenLayout().worldW + 32) {
+        spawnPartner();
+        return;
+    }
+    const float right = float(camX_ + screenLayout().worldW) - p.halfWidth();
+    if (p.x() > right) p.setFeetX(right);
+    for (int x, y; p.takeHeadHit(x, y);) hitBlock(x, y, false, true);
+    if (partnerShield_) --partnerShield_;
+    for (Enemy& e : enemies_) {
+        if (e.held() || e.bubbled() || e.state() == Enemy::State::Gone || e.state() == Enemy::State::KnockedAway ||
+            e.state() == Enemy::State::Squashed || std::fabs(e.x() - p.x()) >= p.halfWidth() + e.solidHalfWidth() ||
+            p.y() <= e.y() - e.solidHeight() || p.y() - p.height() >= e.y()) continue;
+        if (p.vy() >= 0 && partnerPrevY_ <= e.y() - e.solidHeight() * 0.5f) {
+            if (e.frozen()) { p.standOn(e.y() - e.solidHeight()); continue; }
+            if (e.stomp(p.x())) {
+                p.bounce(in.jump);
+                score_ += 100;
+                playSE("Stomp");
+                break;
+            }
+        }
+        if (!partnerShield_) { spawnPartner(); break; }
+    }
+}
+
+void LevelViewer::drawPartner(int cx, int cy, double alpha) {
+    const auto& p = partner_;
+    std::string name = "Idle";
+    if (!p.onGround()) name = p.swimming() ? "Swim" : p.vy() < 0 ? "Jump" : "JumpDown";
+    else if (p.crouching()) name = "Crouch";
+    else if (std::fabs(p.vx()) > 0.05f) name = playeranim::groundAnim(p.vx(), partnerInput_.run, marioMinRun_);
+    auto anim = mario_.animation(name);
+    if (!anim || anim->frames.empty()) anim = mario_.animation(p.onGround() ? "Idle" : "Jump");
+    if (!anim || anim->frames.empty()) anim = mario_.animation("Idle");
+    if (!anim || anim->frames.empty()) return;
+    const int delay = anim->delay > 0 ? anim->delay : playeranim::walkPeriod(p.vx());
+    int i = anim->frames[(tick_ / std::max(1, delay)) % anim->frames.size()];
+    if (i < 0 || i >= int(mario_.frames.size())) return;
+    SDL_Texture* tex = textures_->get(mario_.image);
+    if (!tex) return;
+    const SpriteFrame& f = mario_.frames[i];
+    const bool left = p.facing() < 0;
+    double x = partnerPrevX_ + (p.x() - partnerPrevX_) * alpha - (left ? f.w - f.ox : f.ox);
+    double y = partnerPrevY_ + (p.y() - partnerPrevY_) * alpha - f.oy;
+    SDL_Rect src{f.x, f.y, f.w, f.h};
+    drawTextureEx(renderer_, tex, &src, worldDst(x, y, f.w, f.h, cx, cy), 0,
+                  left ? SDL_FLIP_HORIZONTAL : SDL_FLIP_NONE);
 }
 
 void LevelViewer::drawPlayer(int cx, int cy, double alpha) {
@@ -5110,6 +5263,7 @@ void LevelViewer::render(double alpha) {
         if (pipeEnterTicks_ == 0 && pipeExitTicks_ == 0) {
             MVR_PROF(13, "player");
             setStereoDepth(-0.15f);  // 3DS 3D: Mario a little in front of the level (ours)
+            if (partner()) drawPartner(cx, cy, alpha);
             drawPlayer(cx, cy, alpha);
             setStereoDepth(0);
         }

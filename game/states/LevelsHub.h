@@ -54,7 +54,7 @@ public:
     void openMine(const std::string& path);
     enum class Tab { Mine, Game, Online };
     static constexpr int kTabCount = 3;
-    enum class Action { None, Back, Play, Edit, NewLevel, ClearCheck, ImportOld };
+    enum class Action { None, Back, Play, Edit, NewLevel, ClearCheck, ImportOld, LanGames };
 
     static constexpr const char* kBgm = "StageList";       // confirmed
     static constexpr int kThumbW = 52, kThumbH = 30;       // ours: the row picture (LevelThumbnails is 104x60)
@@ -169,7 +169,7 @@ private:
     enum class Zone { List, Bar };
     enum class TextPurpose { Search, Rename, OnlineCode };
     // kBarSource: ONLINE's server switch; kBarReady: "Only show ready levels" (GAME / ONLINE, when a verdict file loaded)
-    enum BarItem { kBarBack, kBarRandom, kBarReset, kBarFilter, kBarSearch, kBarShare, kBarSource, kBarReady, kBarCount };
+    enum BarItem { kBarBack, kBarRandom, kBarReset, kBarFilter, kBarSearch, kBarShare, kBarSource, kBarReady, kBarLan, kBarCount };
 
     std::vector<LevelInfo>& list();
     const std::vector<LevelInfo>& list() const;

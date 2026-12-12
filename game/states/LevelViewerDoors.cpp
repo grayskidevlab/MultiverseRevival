@@ -275,6 +275,7 @@ bool LevelViewer::enterDoor() {
             spawnX_ = sx;
             spawnY_ = sy;
         } else {
+            partnerSpawned_ = false; // regroup even for a door within the same room
             player_.spawn(tx, ty);
             prevPX_ = player_.x();
             prevPY_ = player_.y();

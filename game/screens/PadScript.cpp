@@ -69,6 +69,8 @@ void PadScript::setButton(int b, bool down) {
     if (!js_) return;
     if (b >= 0) SDL_JoystickSetVirtualButton(js_, b, down ? 1 : 0);
     else SDL_JoystickSetVirtualAxis(js_, b == -1 ? SDL_CONTROLLER_AXIS_TRIGGERLEFT : SDL_CONTROLLER_AXIS_TRIGGERRIGHT, down ? 32767 : 0);
+    // A slow render can run several script ticks before the next event pump. Preserve both edges.
+    SDL_JoystickUpdate();
 }
 
 bool PadScript::step(ScreenId current, const char* overlay) {
@@ -170,7 +172,7 @@ bool PadScript::step(ScreenId current, const char* overlay) {
             mods |= m == "ctrl" ? KMOD_LCTRL : m == "shift" ? KMOD_LSHIFT : m == "alt" ? KMOD_LALT : KMOD_NONE;
         }
         if (mods) { SDL_SetModState(static_cast<SDL_Keymod>(mods)); modsHeld_ = true; }
-        const SDL_Keycode sym = k == "Escape" ? SDLK_ESCAPE : k == "Return" ? SDLK_RETURN : k.empty() ? SDLK_UNKNOWN : static_cast<SDL_Keycode>(std::tolower(static_cast<unsigned char>(k[0])));
+        const SDL_Keycode sym = SDL_GetKeyFromName(k.c_str());
         for (const Uint32 type : {static_cast<Uint32>(SDL_KEYDOWN), static_cast<Uint32>(SDL_KEYUP)}) {
             SDL_Event e{};
             e.type = type;

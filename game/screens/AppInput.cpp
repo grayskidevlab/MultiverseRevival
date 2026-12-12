@@ -198,6 +198,12 @@ void AppContext::onEditorPad(const mvr::PadEvent& p) {
 
 void AppContext::onPad(const mvr::PadEvent& p) {
     if (!config.usePad) return;
+#if MVR_LAN
+    if (lanGame.active()) {
+        lanGame.pad(config.actionForPad(p.button), p.down, p.button);
+        return;
+    }
+#endif
     using namespace mvr::PadButton;
     if (p.down) {
         mvr::PadPrompts::active = true;
@@ -401,6 +407,32 @@ bool AppContext::pollEvents() {
             }
             return false;
         }
+#if MVR_LAN
+        if (e.type == SDL_RENDER_DEVICE_RESET) lanGame.resetDisplay();
+        if (lanGame.active() && e.type != SDL_RENDER_TARGETS_RESET && e.type != SDL_RENDER_DEVICE_RESET) {
+            if (pads.handleEvent(e, padEvents)) {
+                for (const auto& p : padEvents) onPad(p);
+                padEvents.clear();
+            } else {
+                if (e.type == SDL_MOUSEMOTION || e.type == SDL_MOUSEBUTTONDOWN) window.toUi(e);
+                lanGame.event(e, config);
+            }
+            continue;
+        }
+        if (e.type == SDL_KEYDOWN && !e.key.repeat && e.key.keysym.sym == SDLK_ESCAPE &&
+            lanGame.connected() && lanPlay() && screen == ScreenId::Editor) {
+            viewer.releaseInput();
+            lanGame.pause();
+            continue;
+        }
+        if (e.type == SDL_KEYDOWN && !e.key.repeat && e.key.keysym.sym == SDLK_F9 &&
+            !fx.blocksInput() && !workshop.active() && !kitDemo.active() && !osk.active() &&
+            (lanPlay() || screen == ScreenId::Title || screen == ScreenId::Levels ||
+             screen == ScreenId::Pause || screen == ScreenId::Options)) {
+            openLan();
+            continue;
+        }
+#endif
         if (e.type == SDL_APP_WILLENTERBACKGROUND) {  // Android: SDL keeps pumping until this has been read, then blocks
             enterBackground();
             continue;

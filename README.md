@@ -17,6 +17,11 @@ Original game © neoarc; Mario and related characters © Nintendo. This project 
 - **Play on any device:** keyboard, game pads and touch screens, on Windows, macOS, Linux, Android, 3DS, Wii U and Wii.
 - **Level editor** with instant test-play, 28 game styles, online levels and the Mario Multiverse Discord levels.
 
+## LAN co-op (desktop, experimental)
+
+Press **F9** or open **Options → Online → LAN multiplayer** to host a two-player level on your local network.
+The second player can join from **Levels → Online → LAN games**. See [LAN setup and tests](docs/lan_coop.md).
+
 ## Two built-in styles with no Mario art
 
 **Stickman** is drawn for this project: original art and music, included in this source code.

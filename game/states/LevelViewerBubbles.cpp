@@ -117,7 +117,7 @@ void LevelViewer::updateBubbles(bool runPressed) {
             if (b.content() == Bubble::Content::Coin) {  // the coin is Mario's, wherever he is (player vtable +0x36c) [C]
                 ++coins_;
                 ++cc_.coins;
-                stats::bump(stats::Coins);
+                creditShopCoin();
                 score_ += 200;
                 playSE("Coin");
                 if (coins_ >= 100) { coins_ -= 100; ++lives_; playSE("1UP"); }

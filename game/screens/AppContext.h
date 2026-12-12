@@ -74,11 +74,18 @@
 #include "platform/wii/WiiInput.h"
 #endif
 
+#include "game/lan/Coop.h"
+
 namespace mvr {
 
 class BootScreen;
 
 struct AppContext {
+#if MVR_LAN
+    lan::Coop lanGame;
+    void openLan();
+    bool lanPlay();
+#endif
     AppContext(LaunchArgs args, Window& window, LevelViewer& viewer, BootScreen& boot);
     AppContext(const AppContext&) = delete;
     AppContext& operator=(const AppContext&) = delete;

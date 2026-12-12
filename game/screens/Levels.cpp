@@ -56,6 +56,9 @@ void Levels::update(const UiInput& in) {
                    [this](const std::string& t) { a.levelsHub->useCode(t); });
     if (a.levelsHub->wantsText() && a.wantsOsk() && !a.osk.active()) textField(0);  // search / rename / online code: shared keyboard
     switch (a.levelsHub->update(in)) {
+#if MVR_LAN
+        case mvr::LevelsHub::Action::LanGames: a.openLan(); break;
+#endif
         case mvr::LevelsHub::Action::Back:
             if (a.attractStale) {  // b6-exithang: a stage was left for the hub; the title stage loads behind a fade (its loading card)
                 a.fadeThrough([&] { a.openAttract(); a.title->showMenu(); a.screen = ScreenId::Title; });

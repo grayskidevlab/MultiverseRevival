@@ -123,8 +123,29 @@ void AppContext::tick() {
     }
     if (padScript.active()) {  // --pad-script: one step a tick; the walk over -> quit
         const char* over = osk.active() ? "Keyboard" : workshop.active() ? "Workshop" : kitDemo.active() ? "KitDemo" : "";
+#if MVR_LAN
+        if (!*over) over = lanGame.scriptScreen();
+#endif
         if (padScript.step(screen, over)) quit = true;
     }
+#if MVR_LAN
+    lanGame.tick(viewer, lanPlay(), profile::current().name, saveDir, std::max(config.volumeBGM, config.volumeSE));
+    if (lanGame.takeLeave()) {
+        ui = {};
+        if (screen == ScreenId::Play) leavePlay();
+        else if (screen == ScreenId::Editor && editor->playtesting()) {
+            auto escape = keyEvent(SDLK_ESCAPE, true);
+            current().event(escape);
+        }
+        return;
+    }
+    if (lanGame.suspended()) {
+        ui = {};
+        audio.pauseBGM(true);
+        if (mvr::stats::takeDirty()) saveConfig();
+        return;
+    }
+#endif
     // The touch overlay's ITEM button: only in a stage with the Item Box card (or while play-testing one in the editor).
     touch.setItemButton((screen == ScreenId::Play || (screen == ScreenId::Editor && editor->playtesting())) &&
                         viewer.hasAbility(mvr::ability::ItemBox));
@@ -471,6 +492,10 @@ void AppContext::render(double alpha) {
     if (flags().savesStats && mvr::mail::takeDirty()) saveConfig();   // read / deleted mail
     if (flags().savesStats && mvr::shop::takeDirty()) saveConfig();   // coins spent, bought items
     window.endUi();
+#if MVR_LAN
+    if (lanGame.hosting() && lanPlay()) lanGame.capture(r, viewer);
+    lanGame.draw(r);
+#endif
 #ifdef __3DS__
     mvr::n3ds::mark(2);
 #endif

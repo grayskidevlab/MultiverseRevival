@@ -46,6 +46,9 @@ void Options::update(const UiInput& in) {
     if (mvr::ProbeResult probe; a.onlineProbe.poll(probe))
         a.options.setOnlineStatus(probe.ok ? "OK " + std::to_string(probe.ms) + " ms" : probe.status ? "not ready" : "offline", probe.detail);
     switch (a.options.update(in)) {
+#if MVR_LAN
+        case mvr::OptionsScreen::Action::LanGames: a.openLan(); break;
+#endif
         case mvr::OptionsScreen::Action::TestOnline: a.openServerScreen(); break;  // the screen has the list, the address box and the test
         case mvr::OptionsScreen::Action::Changed:
             a.config = a.options.config;

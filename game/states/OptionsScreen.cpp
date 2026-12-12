@@ -1,3 +1,4 @@
+#include "game/lan/Platform.h"
 // Options, restyled with the UI kit (D1). Spec: docs/ui_design_system.md section 18.1; mockup: site/mockups/options.html
 // (the sizes below are its 720p pixels divided by 3, i.e. design units). Everything here is ours except the settings
 // themselves (see MenuScreens.h).
@@ -76,6 +77,9 @@ const std::vector<RowDef>& rowDefs() {
         {O::kControls, O::kTabControls, "INPUT"},
         {O::kProfile, O::kTabOnline, "ACCOUNT"},
         {O::kOnline, O::kTabOnline, "ACCOUNT"},
+#if MVR_LAN
+        {O::kLanGames, O::kTabOnline, "ACCOUNT"},
+#endif
         {O::kUpdates, O::kTabOnline, "ACCOUNT"},
         {O::kNeoarcPictures, O::kTabOnline, "LEVELS"},
         {O::kReduceMotion, O::kTabAccess, "COMFORT"},
@@ -172,6 +176,7 @@ OptionsScreen::OptionsScreen() {
     labels_[kUiTheme] = "UI theme";
     labels_[kProfile] = "Profile";
     labels_[kOnline] = "Server";
+    labels_[kLanGames] = "LAN multiplayer";
     labels_[kWhatsNew] = "What's new";
     labels_[kTutorial] = "Tutorial";
     labels_[kControls] = "Controls and bindings";
@@ -182,7 +187,7 @@ OptionsScreen::Kind OptionsScreen::kind(int item) {
     case kBGM: case kSE: case kUiSize: case kViewZoom: return Kind::Slider;
     case kZoom: case kView: case kFrameRate: case kCharacter: case kTextOutline: case kMenuLook: case kLogo: case kHeaderFont: case kMenuFont: case kUiTheme: case kLanguage: case kShake: case kDialogue: case kPauseMusic: return Kind::Choice;
     case kAccent: return Kind::Accent;
-    case kProfile: case kOnline: case kWhatsNew: case kTutorial: case kControls: return Kind::Go;
+    case kProfile: case kLanGames: case kOnline: case kWhatsNew: case kTutorial: case kControls: return Kind::Go;
     default: return Kind::Switch;
     }
 }
@@ -203,6 +208,7 @@ const char* OptionsScreen::tabName(int tab) {
 }
 
 std::string OptionsScreen::valueText(int item) const {
+    if (item == kLanGames) return "LAN games";
     if (item == kOnline) return onlineStatus_;
     if (item == kWonder3D && config.wonder3d != wonder3dAtLaunch) return valueTextOf(config, item) + " - Restart to apply";
     if (item == kCharacter) {  // a saved hero the row does not offer here (Peach without real art): show who plays, keep the save
@@ -474,6 +480,7 @@ std::string OptionsScreen::description(int item) const {
     case kHeaderFont: return "Menu header font: Default, Super Mario (v3 Solid), Super Mario Maker 2, or classic Pixel.";
     case kDialogue: return "Press to talk: walk up to someone and press Up (or tap) to talk. Automatic: they talk as soon as you touch them, as in the original.";
     case kProfile: return "Your name, country flag and avatar, kept on this PC.";
+    case kLanGames: return "Host or join a two-player game on this local network (F9).";
     case kOnline: return onlineDetail_.empty() ? "Checks the online level server. Select it to test the connection." : onlineDetail_;
     case kWhatsNew: return "Every version's changes, newest first.";
     case kTutorial: return "Play the tutorial level again.";
@@ -735,7 +742,7 @@ void OptionsScreen::pointer(int x, int y, bool click) {
         break;
     }
     case Kind::Go:
-        pendingAction_ = item == kProfile ? Action::Profile : item == kOnline ? Action::TestOnline : item == kWhatsNew ? Action::WhatsNew
+        pendingAction_ = item == kProfile ? Action::Profile : item == kLanGames ? Action::LanGames : item == kOnline ? Action::TestOnline : item == kWhatsNew ? Action::WhatsNew
                          : item == kTutorial ? Action::Tutorial : Action::Controls;
         break;
     }
@@ -857,7 +864,7 @@ OptionsScreen::Action OptionsScreen::update(const UiInput& in) {
             if (kind(item) == Kind::Go) {
                 if (in.confirm) {
                     sfx = UiSfx::Ok;
-                    return finish(item == kProfile ? Action::Profile : item == kOnline ? Action::TestOnline
+                    return finish(item == kProfile ? Action::Profile : item == kLanGames ? Action::LanGames : item == kOnline ? Action::TestOnline
                                   : item == kWhatsNew ? Action::WhatsNew : item == kTutorial ? Action::Tutorial : Action::Controls);
                 }
             } else if (adjust(item, in.left ? -1 : in.right ? 1 : 0, in.confirm && !in.left && !in.right)) {

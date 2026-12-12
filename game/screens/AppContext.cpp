@@ -450,7 +450,25 @@ void AppContext::runLoop() {
     });
 }
 
+#if MVR_LAN
+bool AppContext::lanPlay() {
+    return !clearCheck && !fx.blocksInput() && !workshop.active() && !kitDemo.active() && !osk.active() &&
+           viewer.playing() && (screen == ScreenId::Play || (screen == ScreenId::Editor && editor && editor->playtesting()));
+}
+
+void AppContext::openLan() {
+    ui = {};
+    padRepeat.clear();
+    viewer.releaseInput();
+    lanGame.open(profile::current().name, screen == ScreenId::Title || screen == ScreenId::Levels ||
+                 (screen == ScreenId::Options && optionsReturn == ScreenId::Title));
+}
+#endif
+
 void AppContext::shutdown() {
+#if MVR_LAN
+    lanGame.shutdown();
+#endif
     mvr::loading::setPresenter({});  // the presenter captures this AppContext; nothing may call it after app.reset() (review)
     pads.shutdown();
     workshop.shutdown();
@@ -1369,6 +1387,13 @@ void AppContext::openPaint(int slot) {  // C1b: open the painter on slot slot (-
 }
 
 void AppContext::openPause() {
+#if MVR_LAN
+    if (lanGame.connected()) {
+        viewer.releaseInput();
+        lanGame.pause();
+        return;
+    }
+#endif
     viewer.releaseInput();
     {  // Edit level (Open in Editor): not in a Challenge (a scored run), not for a stage that has no file
         const std::string file = viewer.currentFile();

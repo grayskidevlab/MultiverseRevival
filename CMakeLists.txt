@@ -294,6 +294,10 @@ add_library(mvr_game STATIC
     game/ui/TitleLogos.cpp
 )
 target_link_libraries(mvr_game PUBLIC mvr_engine)
+target_sources(mvr_game PRIVATE game/lan/Session.cpp game/lan/Coop.cpp game/lan/AudioLink.cpp)
+if(WIN32)
+    target_link_libraries(mvr_game PUBLIC iphlpapi)
+endif()
 if(NOT MVR_NO_PCH AND NOT CMAKE_CROSSCOMPILING AND NOT ANDROID)
     target_precompile_headers(mvr_game REUSE_FROM mvr_engine)
 endif()
@@ -394,7 +398,14 @@ if(WIN32)
     endif()
 endif()
 if(APPLE)
-    set_target_properties(MultiverseRevival PROPERTIES MACOSX_BUNDLE ON)
+    # Keep the CMake bundle defaults and explain the LAN permission prompt on macOS.
+    file(READ "${CMAKE_ROOT}/Modules/MacOSXBundleInfo.plist.in" MVR_PLIST)
+    string(REPLACE "</dict>" "<key>NSLocalNetworkUsageDescription</key>
+    <string>Find and play co-op games with players on your local network.</string>
+</dict>" MVR_PLIST "${MVR_PLIST}")
+    file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/Info.plist.in" "${MVR_PLIST}")
+    set_target_properties(MultiverseRevival PROPERTIES MACOSX_BUNDLE ON
+        MACOSX_BUNDLE_INFO_PLIST "${CMAKE_CURRENT_BINARY_DIR}/Info.plist.in")
 endif()
 
 if(ANDROID)
@@ -402,6 +413,14 @@ if(ANDROID)
 endif()
 
 # --- Tests (no window needed): build/mvr_tests ---
+if(WIN32 OR APPLE OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    add_executable(mvr_lan_tests tests/lan_test.cpp)
+    target_link_libraries(mvr_lan_tests PRIVATE mvr_game)
+    if(MINGW)
+        target_link_options(mvr_lan_tests PRIVATE -static -static-libgcc -static-libstdc++)
+    endif()
+endif()
+
 add_executable(mvr_contact_tests tests/contact_test.cpp)
 target_link_libraries(mvr_contact_tests PRIVATE mvr_game SDL2::SDL2main)
 if(MINGW)
