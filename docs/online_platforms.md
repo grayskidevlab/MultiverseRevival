@@ -10,7 +10,20 @@ Any failure (no network, DNS, timeout, bad TLS, no support) is status 0 with a r
 | Windows | WinHTTP (`Http.cpp`) | system certificates | tested: `mvr_online_tests`, `mvr_http_tests`, the live server |
 | Android | `java.net.HttpURLConnection` through `HttpBridge.java` and JNI (`HttpAndroid.cpp`); `INTERNET` permission in the manifest | system certificates (Let's Encrypt needs Android 7.1.1 or newer) | builds; **not run on a device** |
 | Wii U | wut sockets + the console's NSSL TLS stack (`HttpWiiU.cpp`), HTTP/1.1 from the shared `HttpWire.cpp` | built-in roots + the two ISRG roots in `HttpWiiUCerts.h` | builds; **not run on a console** (see below) |
-| Linux / macOS | plain-HTTP sockets (`HttpSockets.cpp`) | none (https answers "not available") | builds, untested |
+| macOS | system libcurl (`HttpMac.cpp`) | system certificates | built for Apple Silicon and Intel, native testing pending |
+| Linux | plain-HTTP sockets (`HttpSockets.cpp`) | none (https answers "not available") | builds, untested |
+
+## Checking connections
+
+**Test connection** checks the selected Revival server's `/api/health` endpoint. [Discord levels](neoarc_server.md)
+use a separate catalogue and signed attachment links. Use **Reload** in the Discord list to check availability,
+then try playing a level to test the file download. The availability totals come before the search and approval filters.
+
+[LAN co-op](lan_coop.md) uses local discovery. The host can open a downloaded or custom level and play with a guest
+even if the online level services are offline.
+
+The macOS app keeps settings, downloaded levels and caches in `~/.multiverse_revival/` so updates can replace the
+signed app bundle. Keep older copies until you have checked for saves inside their `Contents/Resources` folders.
 
 ## Shared wire code (`HttpWire.h/.cpp`)
 URL parsing, request building (header-injection guard), and a response parser that understands Content-Length, chunked and
