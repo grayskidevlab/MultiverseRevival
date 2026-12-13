@@ -23,7 +23,7 @@ namespace mvr {
 // after about a day (confirmed): a failed download fetches the list again once and retries with the fresh link.
 //
 // Read-only by design (neoarc's OK covers downloading only): no like, rate, report, upload or codes. Gentle on his server:
-// the list is fetched once per session (the hub's reload asks again, at most once a minute), kept on disk for offline use,
+// the list is refreshed every ten minutes while browsing (manual reload at most once a minute), kept on disk for offline use,
 // and pictures load one at a time from Discord's CDN, never from his server. Generic User-Agent, nothing about the player.
 //
 // Shown text: title and creator name only (through namefilter::looksOffensive); the description and reaction emoji are not
@@ -51,7 +51,7 @@ public:
     std::string takeListNotice() override;
     // The level's picture as a local file once it is cached; "" until then (the first call queues it when pictures are on).
     std::string picturePath(const StageMeta& stage) override;
-    bool takeListUpdated() override { return listUpdated_.exchange(false); }
+    bool takeListUpdated() override;
     void prefetch(const StageMeta& stage) override;
     // Levels with no (working) picture: the cached level file the hub renders a preview from (see StageService.h). The real
     // picture always wins: nothing is asked while a picture is still expected.
@@ -66,6 +66,7 @@ public:
     struct Entry {
         StageMeta meta;
         std::string mapUrl, pictureUrl, authorId;
+        bool unavailable = false;  // hidden from the hub, still kept for link renewal
     };
     // stages.json -> entries (levels without a map file are dropped). False when the text is not the expected array.
     static bool parseList(const std::string& text, std::vector<Entry>& out);
@@ -78,6 +79,10 @@ public:
     static std::string creditPath(const std::string& levelPath);
 
 private:
+    void checkAvailability(std::vector<Entry>& list) const;  // worker only, before publishing a list
+    bool hasLocalCopy(const StageMeta& stage) const;
+    void visibleStages(std::vector<StageMeta>& out) const;   // caller holds mu_
+    std::string summary() const;                             // caller holds mu_
     bool loadList(std::vector<Entry>& out, std::string& error, bool& fromCache);
     bool entryFor(const std::string& id, Entry& out);
     void pictureWorker();
@@ -97,6 +102,7 @@ private:
     std::vector<Entry> list_;            // the last list (the session's)
     std::map<std::string, size_t> byId_;  // thread_id -> index into list_
     int64_t fetchedAt_ = 0;               // steady seconds of the last network fetch (0 = never)
+    int64_t refreshAt_ = 0;               // checked only while the Discord tab is active
     std::string notice_;                  // for the hub's toast once ("Offline: showing the saved list")
     // One worker, one request at a time, in this order: the list refresh, level prefetches, pictures.
     struct PicJob { std::string id, url, big, thumb; };      // url "" = shrink the picture already saved at `big`
@@ -112,7 +118,7 @@ private:
     bool wantRefresh_ = false, refreshing_ = false;          // a cached list is being refreshed from the server
     bool reload_ = false;                                    // forgetList(): the next fetchList asks the server
     bool savedFresh_ = false;                                // the list came from a saved list younger than kCacheFreshSeconds
-    std::atomic<bool> listUpdated_{false};
+    bool listUpdated_ = false;  // protected by mu_
     std::condition_variable cv_;
     bool stop_ = false;
     std::thread worker_;

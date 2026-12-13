@@ -232,6 +232,105 @@ int main(int argc, char** argv) {
         online = true;
     }
 
+    // Discord availability: read the expiry locally, never download the catalogue's maps to test their links.
+    const std::string attachment = "https://cdn.discordapp.com/attachments/123/456/";
+    auto catalogue = [&](const std::vector<std::string>& links) {
+        json rows = json::array();
+        for (size_t i = 0; i < links.size(); ++i)
+            rows.push_back({{"thread_id", std::to_string(101 + i)}, {"title", "Map " + std::to_string(i)},
+                            {"main_map_file_url", links[i]}});
+        return rows.dump();
+    };
+    const std::string expired = attachment + "map.sfmb_map?is=1&ex=1234abcd&hm=2";
+    const std::string renewed = attachment + "map.sfmb_map?ex=FFFFFFFF&hm=3";
+    {
+        const fs::path my = root / "expiry", local = my / ".neoarc", dl = my / "Downloaded";
+        fs::create_directories(local / "levels");
+        fs::create_directories(dl);
+        const auto data = catalogue({expired, expired, expired, expired, renewed, attachment + "a?ex=12xx",
+                                     "https://example.org/map?ex=1", attachment + "b?index=1&hm=2"});
+        std::vector<NeoarcStageService::Entry> entries;
+        NeoarcStageService::parseList(data, entries);
+        std::ofstream(local / "levels/102.level", std::ios::binary) << levelBytes;
+        std::ofstream(downloadedPath(dl.string(), entries[2].meta), std::ios::binary) << levelBytes;
+        std::ofstream(local / "levels/104.level", std::ios::binary) << "Neoarc's bJson v0.1|broken";
+        int requests = 0;
+        NeoarcStageService svc("http://srv", local.string(), [&](const std::string& url, int) {
+            ++requests;
+            return url == "http://srv/stages.json" ? net::HttpResponse{200, data, {}} : net::HttpResponse{};
+        });
+        std::vector<StageMeta> out;
+        std::string err, path;
+        CHECK(svc.fetchList(out, err) && out.size() == 6 && out[0].id == "102" && out[1].id == "103" && out[2].id == "105",
+              "Expired attachments are hidden unless a readable cache or Downloaded copy exists");
+        CHECK(requests == 1 && readAll(local / "stages.json") == data, "No attachment probes or edits to the saved catalogue");
+        CHECK(svc.takeListNotice() == "6 available / 2 unavailable" && svc.takeListNotice().empty(), "Availability summary appears once");
+        svc.forgetList();
+        CHECK(svc.fetchList(out, err) && svc.takeListNotice() == "6 available / 2 unavailable" && requests == 1,
+              "Reload during cooldown still reports the counts");
+        CHECK(!out.empty() && svc.download(out[0], dl.string(), path, err) && readAll(path) == levelBytes && requests == 1,
+              "An expired entry with a prefetched map still plays locally");
+    }
+    {
+        const fs::path local = root / "renew" / ".neoarc";
+        fs::create_directories(local);
+        std::ofstream(local / "stages.json") << catalogue({expired});
+        int lists = 0;
+        NeoarcStageService svc("http://srv", local.string(), [&](const std::string&, int) {
+            ++lists;
+            return net::HttpResponse{200, catalogue({renewed}), {}};
+        });
+        std::vector<StageMeta> out;
+        std::string err;
+        CHECK(svc.fetchList(out, err) && out.empty() && lists == 0, "An entirely expired saved catalogue has no dead rows");
+        svc.forgetList();
+        CHECK(svc.fetchList(out, err) && out.size() == 1 && out[0].id == "101" && lists == 1 &&
+                  svc.takeListNotice() == "1 available / 0 unavailable", "A renewed signature brings the same map back on reload");
+    }
+    {
+        const fs::path my = root / "missing";
+        int status = 404, lists = 0, files = 0;
+        NeoarcStageService svc("http://srv", (my / ".neoarc").string(), [&](const std::string& url, int) {
+            if (url == "http://srv/stages.json") {
+                ++lists;
+                return net::HttpResponse{200, catalogue({lists < 4 ? renewed : renewed + "4", attachment + "b"}), {}};
+            }
+            ++files;
+            return net::HttpResponse{status, {}, {}};
+        });
+        std::vector<StageMeta> out;
+        std::string err, path;
+        const auto dl = (my / "Downloaded").string();
+        CHECK(svc.fetchList(out, err) && out.size() == 2 && !svc.download(out[0], dl, path, err) && lists == 2 && files == 2,
+              "A missing attachment gets its normal fresh-link retry");
+        CHECK(svc.takeListUpdated() && svc.fetchList(out, err) && out.size() == 1 && out[0].id == "102",
+              "Play removes a confirmed missing attachment from the visible list");
+        status = 503;
+        CHECK(!out.empty() && !svc.download(out[0], dl, path, err) && svc.fetchList(out, err) && out.size() == 1 && out[0].id == "102",
+              "The unchanged missing URL stays hidden, a transient server failure stays visible");
+        status = 0;
+        CHECK(!out.empty() && !svc.download(out[0], dl, path, err) && svc.fetchList(out, err) && out.size() == 2,
+              "A renewed URL clears a previous 404 and a network failure does not hide a level");
+    }
+
+    {
+        const fs::path my = root / "recovered", local = my / ".neoarc";
+        fs::create_directories(local / "levels");
+        std::ofstream(local / "levels/101.level", std::ios::binary) << "Neoarc's bJson v0.1|broken";
+        int lists = 0, files = 0;
+        NeoarcStageService svc("http://srv", local.string(), [&](const std::string& url, int) {
+            if (url == "http://srv/stages.json")
+                return net::HttpResponse{200, catalogue({++lists == 1 ? renewed : expired}), {}};
+            return ++files == 1 ? net::HttpResponse{404, {}, {}} : net::HttpResponse{200, levelBytes, {}};
+        });
+        std::vector<StageMeta> out;
+        std::string err, path;
+        CHECK(svc.fetchList(out, err) && !out.empty() && svc.download(out[0], (my / "Downloaded").string(), path, err) &&
+                  files == 2 && readAll(path) == levelBytes, "A damaged cache cannot block recovery of the real map");
+        CHECK(svc.takeListUpdated() && svc.fetchList(out, err) && out.size() == 1,
+              "A successful retry keeps the local copy visible even if the new timestamp has passed");
+    }
+
     // --- These are mine ---
     {
         CHECK(sameCreator(" tester ", "Tester") && !sameCreator("", "") && !sameCreator("Tester", "Other"), "sameCreator");
@@ -338,6 +437,38 @@ int main(int argc, char** argv) {
         hub.setOnlineSource(false);
         for (int i = 0; i < 20; ++i) hub.update(UiInput{});
         CHECK(!hub.onNeoarc() && hub.onlineStages().size() == mockCount, "Back to Revival levels");
+    }
+
+    // Exercise the actual Discord tab and its F5 path with a saved list about to reach the background refresh interval.
+    {
+        const fs::path my = root / "refreshhub", local = my / ".neoarc";
+        fs::create_directories(local);
+        std::ofstream(local / "stages.json") << catalogue({expired, renewed, renewed});
+        fs::last_write_time(local / "stages.json", fs::file_time_type::clock::now() -
+                            std::chrono::seconds(NeoarcStageService::kCacheFreshSeconds - 1));
+        std::atomic<int> calls{0};
+        auto neo = std::make_shared<NeoarcStageService>("http://srv", local.string(), [&](const std::string& url, int) {
+            if (url != "http://srv/stages.json") return net::HttpResponse{503, {}, {}};
+            ++calls;
+            return net::HttpResponse{200, catalogue({renewed, expired, expired}), {}};
+        });
+        LevelsHub hub(my.string(), {}, std::make_shared<MockStageService>((root / "mock").string()));
+        hub.setNeoarcService(neo);
+        hub.open();
+        hub.setTab(LevelsHub::Tab::Online);
+        hub.setOnlineSource(true);
+        for (int i = 0; i < 400 && hub.onlineStages().empty(); ++i) { hub.update(UiInput{}); SDL_Delay(5); }
+        CHECK(hub.onlineStages().size() == 2 && hub.onlineStages()[0].id == "102", "Hub hides the expired saved link on first paint");
+        for (int i = 0; i < 600 && hub.onlineStages().size() != 1; ++i) { hub.update(UiInput{}); SDL_Delay(5); }
+        CHECK(calls == 1 && hub.onlineStages().size() == 1 && hub.onlineStages()[0].id == "101" &&
+                  hub.toast() == "1 available / 2 unavailable", "Background refresh restores a renewed map and drops expired rows");
+        SDL_Event event{};
+        event.type = SDL_KEYDOWN;
+        event.key.keysym.sym = SDLK_F5;
+        CHECK(hub.handleEvent(event), "Discord tab accepts F5");
+        for (int i = 0; i < 400 && hub.onlineBusy(); ++i) { hub.update(UiInput{}); SDL_Delay(5); }
+        CHECK(calls == 1 && hub.onlineStages().size() == 1 && hub.toast() == "1 available / 2 unavailable",
+              "The hub shows the summary again without requesting a second list during cooldown");
     }
 
     fs::remove_all(root);

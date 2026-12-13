@@ -2,12 +2,15 @@
 #include <SDL.h>
 #include <SDL_image.h>
 #include <algorithm>
+#include <charconv>
 #include <cctype>
 #include <chrono>
 #include <ctime>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
+#include <string_view>
+#include "engine/assets/Level.h"
 #include "game/levels/ServerList.h"
 #include "game/profile/NameFilter.h"
 
@@ -60,6 +63,31 @@ bool allDigits(const std::string& s) {
     return true;
 }
 
+// Discord signs attachment links with a hexadecimal Unix expiry. Unknown or malformed
+// links get the usual download attempt. Never probe every attachment to build the list.
+bool expiredAttachment(std::string_view url, uint64_t now) {
+    if (!url.starts_with("https://cdn.discordapp.com/attachments/") &&
+        !url.starts_with("https://media.discordapp.net/attachments/")) return false;
+    url = url.substr(0, url.find('#'));
+    const auto q = url.find('?');
+    if (q == url.npos) return false;
+    url.remove_prefix(q + 1);
+    while (!url.empty()) {
+        const auto end = url.find('&');
+        auto part = url.substr(0, end);
+        if (part.starts_with("ex=")) {
+            part.remove_prefix(3);
+            uint64_t expiry = 0;
+            const auto last = part.data() + part.size();
+            const auto parsed = std::from_chars(part.data(), last, expiry, 16);
+            return parsed.ec == std::errc{} && parsed.ptr == last && expiry <= now;
+        }
+        if (end == url.npos) break;
+        url.remove_prefix(end + 1);
+    }
+    return false;
+}
+
 }  // namespace
 
 NeoarcStageService::NeoarcStageService(std::string baseUrl, std::string cacheDir, Fetch fetch, int timeoutMs)
@@ -95,6 +123,46 @@ bool NeoarcStageService::looksLikeLevel(const std::string& b) {
 }
 
 std::string NeoarcStageService::creditPath(const std::string& levelPath) { return levelPath + ".credit.json"; }
+
+bool NeoarcStageService::hasLocalCopy(const StageMeta& stage) const {
+    const auto readable = [](const std::string& path) {
+        std::error_code ec;
+        const auto size = fs::file_size(path, ec);
+        if (ec || !size || size > kMaxLevelBytes) return false;
+        const auto bytes = readFile(path);
+        return looksLikeLevel(bytes) && levelBytesReadable(bytes.data(), bytes.size());
+    };
+    if (readable(levelCachePath(stage.id))) return true;
+    const auto downloads = fs::path(cacheDir_).parent_path() / "Downloaded";
+    return readable(downloadedPath(downloads.string(), stage));
+}
+
+void NeoarcStageService::checkAvailability(std::vector<Entry>& list) const {
+    // A failed Play retry applies only to that exact URL. A new signature gets a fresh chance.
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        for (auto& e : list) {
+            const auto it = byId_.find(e.meta.id);
+            if (it == byId_.end()) continue;
+            const Entry& old = list_[it->second];
+            e.unavailable = old.unavailable && old.mapUrl == e.mapUrl;
+        }
+    }
+    const auto now = std::time(nullptr);
+    for (auto& e : list)
+        if (e.unavailable || (now > 0 && expiredAttachment(e.mapUrl, static_cast<uint64_t>(now))))
+            e.unavailable = !hasLocalCopy(e.meta);
+}
+
+void NeoarcStageService::visibleStages(std::vector<StageMeta>& out) const {
+    out.reserve(list_.size());
+    for (const Entry& e : list_) if (!e.unavailable) out.push_back(e.meta);
+}
+
+std::string NeoarcStageService::summary() const {
+    const auto hidden = std::count_if(list_.begin(), list_.end(), [](const Entry& e) { return e.unavailable; });
+    return std::to_string(list_.size() - hidden) + " available / " + std::to_string(hidden) + " unavailable";
+}
 
 bool NeoarcStageService::parseList(const std::string& text, std::vector<Entry>& out) {
     const json j = json::parse(text, nullptr, false);
@@ -135,6 +203,7 @@ bool NeoarcStageService::loadList(std::vector<Entry>& out, std::string& error, b
         std::vector<Entry> list;
         if (parseList(r.body, list)) {
             writeFile(cache, r.body);  // for offline use; failure to save is not an error
+            checkAvailability(list);
             out = std::move(list);
             return true;
         }
@@ -146,6 +215,7 @@ bool NeoarcStageService::loadList(std::vector<Entry>& out, std::string& error, b
     if (fs::exists(cache, ec)) {
         std::vector<Entry> list;
         if (parseList(readFile(cache), list)) {
+            checkAvailability(list);
             out = std::move(list);
             fromCache = true;
             return true;
@@ -155,6 +225,13 @@ bool NeoarcStageService::loadList(std::vector<Entry>& out, std::string& error, b
 }
 
 void NeoarcStageService::setList(std::vector<Entry> list) {
+    refreshAt_ = steadySeconds() + kCacheFreshSeconds;
+    for (const Entry& e : list) {
+        const auto it = byId_.find(e.meta.id);
+        if (it == byId_.end() || list_[it->second].mapUrl == e.mapUrl) continue;
+        levelAsked_.erase(e.meta.id);
+        previewAsked_.erase(e.meta.id);
+    }
     list_ = std::move(list);
     byId_.clear();
     for (size_t i = 0; i < list_.size(); ++i) byId_[list_[i].meta.id] = i;
@@ -164,9 +241,8 @@ bool NeoarcStageService::fetchList(std::vector<StageMeta>& out, std::string& err
     out.clear();
     {
         std::lock_guard<std::mutex> lock(mu_);
-        if (!list_.empty() && (fetchedAt_ != 0 || refreshing_ || savedFresh_)) {  // once per session: the hub's reload calls forgetList() first
-            out.reserve(list_.size());
-            for (const Entry& e : list_) out.push_back(e.meta);
+        if (fetchedAt_ != 0 || refreshing_ || savedFresh_) {  // also answer from memory when all entries are hidden
+            visibleStages(out);
             return true;
         }
     }
@@ -184,19 +260,20 @@ bool NeoarcStageService::fetchList(std::vector<StageMeta>& out, std::string& err
     if (!reload && fs::exists(cache, ec)) {
         std::vector<Entry> saved;
         if (parseList(readFile(cache), saved) && !saved.empty()) {
+            checkAvailability(saved);
             const auto age = fs::file_time_type::clock::now() - fs::last_write_time(cache, ec);
             const bool fresh = !ec && age < std::chrono::seconds(kCacheFreshSeconds);
             std::lock_guard<std::mutex> lock(mu_);
             setList(std::move(saved));
             if (fresh) {
                 savedFresh_ = true;  // used as it is; a reload (forgetList) still asks the server
+                refreshAt_ -= std::max<int64_t>(0, std::chrono::duration_cast<std::chrono::seconds>(age).count());
             } else {
                 fetchedAt_ = 0;
                 refreshing_ = wantRefresh_ = true;
                 cv_.notify_one();
             }
-            out.reserve(list_.size());
-            for (const Entry& e : list_) out.push_back(e.meta);
+            visibleStages(out);
             return true;
         }
     }
@@ -206,9 +283,8 @@ bool NeoarcStageService::fetchList(std::vector<StageMeta>& out, std::string& err
     std::lock_guard<std::mutex> lock(mu_);
     setList(std::move(list));
     fetchedAt_ = fromCache ? 0 : steadySeconds();  // a cached list is tried again next time
-    if (fromCache) notice_ = "Offline: showing the saved list from neoarc's server";
-    out.reserve(list_.size());
-    for (const Entry& e : list_) out.push_back(e.meta);
+    notice_ = fromCache ? "Offline: " + summary() : summary();
+    visibleStages(out);
     return true;
 }
 
@@ -272,10 +348,26 @@ bool NeoarcStageService::makeThumb(const std::string& bytes, const std::string& 
 
 void NeoarcStageService::forgetList() {
     std::lock_guard<std::mutex> lock(mu_);
-    if (fetchedAt_ != 0 && steadySeconds() - fetchedAt_ < kMinRefreshSeconds) return;  // gentle: keep a list under a minute old
+    if (refreshing_) return;
+    if (fetchedAt_ != 0 && steadySeconds() - fetchedAt_ < kMinRefreshSeconds) {
+        notice_ = summary();
+        return;
+    }
     fetchedAt_ = 0;
+    refreshAt_ = 0;
+    listUpdated_ = false;
     savedFresh_ = false;
     reload_ = true;  // the player asked: the server, not the saved list
+}
+
+bool NeoarcStageService::takeListUpdated() {
+    // The hub polls only while browsing this source. Do network and file work on the worker.
+    std::lock_guard<std::mutex> lock(mu_);
+    if (!refreshing_ && refreshAt_ && steadySeconds() >= refreshAt_) {
+        refreshing_ = wantRefresh_ = true;
+        cv_.notify_one();
+    }
+    return std::exchange(listUpdated_, false);
 }
 
 std::string NeoarcStageService::takeListNotice() {
@@ -299,7 +391,8 @@ bool NeoarcStageService::download(const StageMeta& stage, const std::string& des
     net::HttpResponse r;
     {  // fetched in the background while the row was focused (prefetch): no wait
         const std::string cached = readFile(levelCachePath(stage.id));
-        if (!cached.empty() && cached.size() <= kMaxLevelBytes && looksLikeLevel(cached)) {
+        if (!cached.empty() && cached.size() <= kMaxLevelBytes && looksLikeLevel(cached) &&
+            levelBytesReadable(cached.data(), cached.size())) {
             r.status = 200;
             r.body = cached;
         }
@@ -314,6 +407,7 @@ bool NeoarcStageService::download(const StageMeta& stage, const std::string& des
             std::lock_guard<std::mutex> lock(mu_);
             setList(std::move(fresh));
             fetchedAt_ = steadySeconds();
+            listUpdated_ = true;
         } else if (listError.empty()) {
             listError = "Can't reach neoarc's server right now.";
         }
@@ -324,11 +418,33 @@ bool NeoarcStageService::download(const StageMeta& stage, const std::string& des
         r = fetch_(e.mapUrl, timeoutMs_);
     }
     if (r.status == 0) { error = tlsProblemMessage(r.error).empty() ? "Can't download right now. Try again later." : tlsProblemMessage(r.error); return false; }
-    if (!r.ok()) { error = "The level file is not available (" + std::to_string(r.status) + ")."; return false; }
+    if (!r.ok()) {
+        // Only hide a missing file after the fresh-link retry. A timeout or server outage
+        // says nothing about the level. Don't hide a newer URL installed during the request.
+        if ((r.status == 403 || r.status == 404 || r.status == 410) && !hasLocalCopy(stage)) {
+            std::lock_guard<std::mutex> lock(mu_);
+            const auto it = byId_.find(stage.id);
+            if (it != byId_.end() && list_[it->second].mapUrl == e.mapUrl) {
+                list_[it->second].unavailable = true;
+                listUpdated_ = true;
+            }
+        }
+        error = "The level file is not available (" + std::to_string(r.status) + ").";
+        return false;
+    }
     if (r.body.size() > kMaxLevelBytes || !looksLikeLevel(r.body)) { error = "That download is not a level file."; return false; }
     writeFile(levelCachePath(stage.id), r.body);  // a second Play of the same level needs no network either
     outPath = downloadedPath(destDir, stage);
     if (!writeFile(outPath, r.body)) { error = "Could not save " + outPath; return false; }
+    // A CDN can still serve a link just past its timestamp. A successful save takes precedence.
+    if (e.unavailable && levelBytesReadable(r.body.data(), r.body.size())) {
+        std::lock_guard<std::mutex> lock(mu_);
+        const auto it = byId_.find(stage.id);
+        if (it != byId_.end()) {
+            list_[it->second].unavailable = false;
+            listUpdated_ = true;
+        }
+    }
     const json credit = {{"source", "neoarc"}, {"server", base_}, {"thread_id", stage.id}, {"title", stage.title},
                          {"author_name", stage.creator}, {"author_id", e.authorId},
                          {"downloaded", static_cast<int64_t>(std::time(nullptr))}};
@@ -443,9 +559,11 @@ void NeoarcStageService::pictureWorker() {
             fetchedAt_ = steadySeconds();  // either way: not again for a while (gentle)
             if (ok) {
                 setList(std::move(list));
+                notice_ = summary();
                 listUpdated_ = true;
             } else {
-                notice_ = "Offline: showing the saved list from neoarc's server";
+                refreshAt_ = fetchedAt_ + kCacheFreshSeconds;
+                notice_ = "Offline: " + summary();
                 listUpdated_ = true;  // the hub shows the notice
             }
             continue;
@@ -478,6 +596,7 @@ void NeoarcStageService::pictureWorker() {
                 if (!got) break;
                 fetchedAt_ = steadySeconds();
                 setList(std::move(fresh));
+                listUpdated_ = true;
                 const auto it = byId_.find(level.id);
                 if (it == byId_.end() || list_[it->second].mapUrl == url) break;
                 url = list_[it->second].mapUrl;

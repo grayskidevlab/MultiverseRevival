@@ -99,6 +99,22 @@ Status: built after neoarc's answer (relayed by Anthony: "do whatever is recomme
    custom enemies and pixel art into `MyLevels/Library/`.
 
 The ONLINE tab's footer has a two-part switch, **Server** (ours) | **Discord server** (neoarc's), next to Random / My levels / Reset.
+
+### Discord catalogue availability
+
+**Reload** or **F5** shows the available and unavailable counts for the whole Discord catalogue, before search and
+**Only show ready levels** apply. The hub reuses a server list fetched less than a minute ago. While the Discord tab
+is open, the existing background worker refreshes a list that reaches ten minutes old.
+
+On each list load the game reads Discord's hexadecimal `ex` timestamp from map attachment links. An expired link
+is hidden unless the game can read a local copy in `MyLevels/Downloaded` or `MyLevels/.neoarc/levels`. The full
+catalogue stays on disk. Refreshing never probes every file or deletes a level. A new signature brings a map back
+automatically. Unknown expiry times still allow a download attempt.
+
+Play still retries once with a refreshed link. If Discord returns 403, 404 or 410 on the retry, the hub hides that
+URL for the session unless there is a local copy. A timeout, a temporary server error or a missing preview image
+doesn't hide a level. Availability describes download links and local copies. Gameplay approval remains a separate filter.
+
 The sections below were the proposal; where the build differs, the list above wins.
 
 ### Where it lives

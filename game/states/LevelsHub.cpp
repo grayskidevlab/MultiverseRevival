@@ -201,6 +201,7 @@ void LevelsHub::ensureGame() {
 void LevelsHub::ensureOnline(bool force) {
     if (onlineFetched_ && !force) return;
     onlineFetched_ = true;
+    if (tab_ == Tab::Online) shown_.clear();  // discard indices before the old list goes away
     online_.clear();
     onlineMark_.clear();
     onlinePreview_.clear();
@@ -266,12 +267,14 @@ void LevelsHub::tickOnlineSpeed() {
         std::vector<StageMeta> list;
         std::string err;
         if (svc->fetchList(list, err)) {  // memory: no network on this thread
+            shown_.clear();  // the refreshed list may be shorter or empty
             online_ = std::move(list);
             onlineMark_.clear();
             onlinePreview_.assign(online_.size(), LevelInfo{});
             applyFilter();
             for (size_t i = 0; i < shown_.size() && !keep.empty(); ++i)
                 if (online_[shown_[i]].id == keep) { focus_ = static_cast<int>(i); clampView(); break; }
+            if (popup_ == Popup::Detail && (!focusedStage() || focusedStage()->id != keep)) closePopup();
         }
         if (std::string n = svc->takeListNotice(); !n.empty()) showToast(n);
     }
