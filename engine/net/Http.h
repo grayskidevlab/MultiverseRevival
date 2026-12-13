@@ -16,6 +16,7 @@ constexpr size_t kMaxBody = 8u << 20;
 
 // One blocking HTTP(S) request with hard timeouts. Safe to call from a worker thread (the game always does). Per platform:
 //   Windows  WinHTTP (system certificates).
+//   macOS    system libcurl (HttpMac.cpp).
 //   Android  java.net.HttpURLConnection over JNI (HttpAndroid.cpp + HttpBridge.java), system certificates, INTERNET permission.
 //   Wii U    sockets + the console's NSSL TLS stack (HttpWiiU.cpp), HTTP/1.1 from HttpWire.cpp; roots in HttpWiiUCerts.h.
 //   3DS      the console's httpc service + TLS (HttpN3ds.cpp), ISRG roots from HttpWiiUCerts.h.

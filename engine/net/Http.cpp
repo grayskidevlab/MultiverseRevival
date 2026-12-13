@@ -118,8 +118,10 @@ HttpResponse httpRequest(const std::string&, const std::string&, const std::stri
 }  // namespace mvr::net
 #elif defined(__3DS__)
 // 3DS: the console's httpc service and TLS stack (HttpN3ds.cpp defines httpRequest).
+#elif defined(__APPLE__)
+// macOS: the system libcurl handles both HTTP and HTTPS in HttpMac.cpp.
 #else
-// Everything else (desktop Linux, macOS): plain-HTTP sockets only; https answers "not available".
+// Other desktops (Linux): plain-HTTP sockets only; https answers "not available".
 #include "engine/net/HttpWire.h"
 namespace mvr::net {
 HttpResponse httpRequest(const std::string& method, const std::string& url, const std::string& body,
